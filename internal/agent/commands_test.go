@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +13,60 @@ import (
 	"github.com/spachava753/cpe/internal/mcpclient"
 	"github.com/spachava753/cpe/internal/plugins"
 )
+
+func TestPluginDiscoveryPreservesCommandsAndDiagnostics(t *testing.T) {
+	filesystem := afero.NewMemMapFs()
+	for name, content := range map[string]string{
+		"/plugins/example/plugin.json":            `{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"example"}`,
+		"/plugins/example/skills/review/SKILL.md": "---\nname: review\ndescription: Review code\n---\nread when selected",
+		"/plugins/example/skills/bad/SKILL.md":    "no frontmatter here",
+	} {
+		writeProjectFile(
+			t,
+			filesystem,
+			name,
+			content,
+		)
+	}
+	config := Config{
+		PluginPaths: []string{
+			"/plugins",
+		},
+	}
+	catalog, err := loadCommands(
+		t.Context(),
+		filesystem,
+		"/work",
+		config,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill, found := catalog.commands["example:review"]
+	if !found || !catalog.pluginSkills["example:review"] || skill.Path != filepath.FromSlash("/plugins/example/skills/review/SKILL.md") || len(catalog.plugins) != 1 || len(catalog.warnings) != 1 {
+		t.Fatalf(
+			"catalog = %+v; skill = %+v",
+			catalog,
+			skill,
+		)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := MCPServers(
+		ctx,
+		filesystem,
+		"/work",
+		config,
+	); !errors.Is(
+		err,
+		context.Canceled,
+	) {
+		t.Fatalf(
+			"canceled inspection error = %v",
+			err,
+		)
+	}
+}
 
 func TestCommandDiscovery(t *testing.T) {
 	for _, test := range []struct {

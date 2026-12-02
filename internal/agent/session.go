@@ -369,9 +369,10 @@ func (s *session) rememberModel(ctx context.Context, model models.ID) {
 
 // MCPServers resolves the settings and plugin servers a session started in cwd
 // would use, without connecting. Servers supplied by an ACP client are not
-// included. Invalid settings entries are returned as failures.
+// included. Invalid settings entries are returned as failures. Standalone skills
+// are not needed to resolve server configuration.
 func MCPServers(ctx context.Context, filesystem afero.Fs, cwd string, config Config) ([]mcpclient.ServerSpec, []mcpclient.Failure, error) {
-	catalog, err := loadCommands(
+	loadedPlugins, err := loadPlugins(
 		ctx,
 		filesystem,
 		cwd,
@@ -381,7 +382,9 @@ func MCPServers(ctx context.Context, filesystem afero.Fs, cwd string, config Con
 		return nil, nil, err
 	}
 	return sessionServers(
-		catalog,
+		commandCatalog{
+			plugins: loadedPlugins,
+		},
 		config,
 		nil,
 	)

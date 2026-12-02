@@ -70,7 +70,40 @@ func loadCommands(ctx context.Context, filesystem afero.Fs, cwd string, config C
 			catalog.commands[skill.Name] = skill
 		}
 	}
-	roots = append(
+	loadedPlugins, err := loadPlugins(
+		ctx,
+		filesystem,
+		cwd,
+		config,
+	)
+	if err != nil {
+		return catalog, err
+	}
+	for _, plugin := range loadedPlugins {
+		catalog.warnings = append(
+			catalog.warnings,
+			plugin.Diagnostics...,
+		)
+		for _, skill := range plugin.Skills {
+			name := plugin.Name + ":" + skill.Name
+			if _, exists := catalog.commands[name]; exists {
+				return catalog, fmt.Errorf(
+					"duplicate command %q",
+					name,
+				)
+			}
+			catalog.commands[name] = skill
+			catalog.pluginSkills[name] = true
+		}
+	}
+	catalog.plugins = loadedPlugins
+	return catalog, nil
+}
+
+// loadPlugins shares plugin discovery with MCP inspection without loading
+// unrelated standalone skills or registering commands.
+func loadPlugins(ctx context.Context, filesystem afero.Fs, cwd string, config Config) ([]plugins.Plugin, error) {
+	roots := append(
 		slices.Clone(config.PluginPaths),
 		filepath.Join(
 			cwd,
@@ -78,8 +111,12 @@ func loadCommands(ctx context.Context, filesystem afero.Fs, cwd string, config C
 			"plugins",
 		),
 	)
+	var result []plugins.Plugin
 	seen := make(map[string]bool)
 	for _, root := range roots {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if _, err := filesystem.Stat(root); err != nil {
 			if errors.Is(
 				err,
@@ -87,7 +124,7 @@ func loadCommands(ctx context.Context, filesystem afero.Fs, cwd string, config C
 			) {
 				continue
 			}
-			return catalog, err
+			return nil, err
 		}
 		loaded, err := plugins.Load(afero.IOFS{
 			Fs: afero.NewBasePathFs(
@@ -96,46 +133,34 @@ func loadCommands(ctx context.Context, filesystem afero.Fs, cwd string, config C
 			),
 		})
 		if err != nil {
-			return catalog, err
+			return nil, err
 		}
 		for _, plugin := range loaded {
 			if seen[plugin.Name] {
-				return catalog, fmt.Errorf(
+				return nil, fmt.Errorf(
 					"duplicate plugin %q",
 					plugin.Name,
 				)
 			}
 			seen[plugin.Name] = true
-			catalog.warnings = append(
-				catalog.warnings,
-				plugin.Diagnostics...,
-			)
 			plugin.Path = filepath.Join(
 				root,
 				filepath.FromSlash(plugin.Path),
 			)
-			for _, skill := range plugin.Skills {
+			for index := range plugin.Skills {
+				skill := &plugin.Skills[index]
 				skill.Path = filepath.Join(
 					root,
 					filepath.FromSlash(skill.Path),
 				)
-				name := plugin.Name + ":" + skill.Name
-				if _, exists := catalog.commands[name]; exists {
-					return catalog, fmt.Errorf(
-						"duplicate command %q",
-						name,
-					)
-				}
-				catalog.commands[name] = skill
-				catalog.pluginSkills[name] = true
 			}
-			catalog.plugins = append(
-				catalog.plugins,
+			result = append(
+				result,
 				plugin,
 			)
 		}
 	}
-	return catalog, nil
+	return result, nil
 }
 
 func (c commandCatalog) available() []acp.AvailableCommand {
